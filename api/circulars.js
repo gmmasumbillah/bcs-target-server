@@ -6,6 +6,12 @@
 // Any fetch/parse failure skips that source — nothing is guessed.
 // Verified static baseline below is merged in (rich titles/post counts);
 // live items with same host+deadline defer to the static entry.
+// PRIVATE circulars: skill.jobs only (robots.txt Allow: /; /api/ not used).
+// A private item is included only if its detail page carries schema.org
+// JobPosting JSON-LD with title, hiringOrganization.name and a real
+// validThrough deadline (today-or-later Asia/Dhaka, within 180 days).
+// Bdjobs skipped (SPA + undocumented API, robots disallows data paths),
+// Chakri.com skipped (origin unreachable, HTTP 523 at build time).
 "use strict";
 
 const SOURCES = [
@@ -108,7 +114,7 @@ async function liveFromSource(src, today) {
   for (const dl of parseDeadlines(home)) {
     if (validDeadline(dl, today))
       items.push({ title: "নিয়োগ বিজ্ঞপ্তি — অনলাইনে আবেদন চলছে", org: src.org,
-        posts: null, deadline: dl, published: "", link: "https://" + src.host });
+        posts: null, deadline: dl, published: "", link: "https://" + src.host, type: "public" });
   }
   // Case B: Ongoing Circular list -> each subpage must print its own deadline.
   if (!items.length) {
@@ -118,22 +124,83 @@ async function liveFromSource(src, today) {
       for (const dl of parseDeadlines(page)) {
         if (validDeadline(dl, today))
           items.push({ title: "নিয়োগ বিজ্ঞপ্তি — অনলাইনে আবেদন চলছে", org: src.org,
-            posts: null, deadline: dl, published: parseDated(home), link });
+            posts: null, deadline: dl, published: parseDated(home), link, type: "public" });
       }
     }
   }
   return items;
 }
 
+
+// ---------- PRIVATE circulars (skill.jobs, JSON-LD JobPosting) ----------
+const PRIVATE_LIST = "https://skill.jobs/browse-jobs";
+const PRIVATE_MAX = 15, PRIVATE_FETCH_MAX = 30;
+// Graduate-relevant roles only; skip internships/sales-floor noise.
+const PRIVATE_KEEP = /officer|executive|manager|bank|ngo|telecom|accounts?|finance|admin|human resource|\bhr\b|management trainee|trainee officer|engineer|developer|software|\bit\b|data|analyst|coordinator|supervisor|assistant|teacher|lecturer|audit|credit|marketing executive/i;
+const PRIVATE_SKIP = /intern|sales representative|delivery|rider|driver|cleaner|security guard|waiter|cook|tailor|operator \(machine/i;
+
+function parseSkillJobLinks(html) {
+  const links = [];
+  const re = /href="(\/jobs\/[a-z0-9-]+)"/gi; let m;
+  while ((m = re.exec(html))) links.push("https://skill.jobs" + m[1]);
+  return [...new Set(links)].slice(0, PRIVATE_FETCH_MAX);
+}
+function parseJobPosting(html, link) {
+  const re = /<script[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/g; let m;
+  while ((m = re.exec(html))) {
+    let d; try { d = JSON.parse(m[1]); } catch (e) { continue; }
+    if (!d || d["@type"] !== "JobPosting") continue;
+    const title = String(d.title || "").trim();
+    const org = String((d.hiringOrganization && d.hiringOrganization.name) || "").trim();
+    const deadline = String(d.validThrough || "").slice(0, 10);
+    const published = String(d.datePosted || "").slice(0, 10);
+    const posts = Number.isInteger(d.totalJobOpenings) && d.totalJobOpenings > 0 ? d.totalJobOpenings : null;
+    if (!title || !org) return null; // never guess title/company
+    return { title, org, posts, deadline, published, link, type: "private" };
+  }
+  return null;
+}
+async function livePrivate(today) {
+  const list = await fetchText(PRIVATE_LIST);
+  if (!list) return [];
+  const links = parseSkillJobLinks(list);
+  const found = [];
+  for (let i = 0; i < links.length; i += 8) { // small batches: no timeouts
+    const settled = await Promise.allSettled(links.slice(i, i + 8).map(async link => {
+      const page = await fetchText(link);
+      return page ? parseJobPosting(page, link) : null;
+    }));
+    found.push(...settled.flatMap(r => r.status === "fulfilled" && r.value ? [r.value] : []));
+  }
+  const items = found
+    .filter(c => validDeadline(c.deadline, today)
+      && PRIVATE_KEEP.test(c.title + " " + c.org)
+      && !PRIVATE_SKIP.test(c.title));
+  items.sort((a, b) => a.deadline.localeCompare(b.deadline));
+  const perOrg = {}, out = [];
+  for (const c of items) { // max 3 per company: no single-org flood
+    const k = c.org.toLowerCase();
+    perOrg[k] = (perOrg[k] || 0) + 1;
+    if (perOrg[k] <= 3) out.push(c);
+    if (out.length >= PRIVATE_MAX) break;
+  }
+  return out;
+}
+
 function hostOf(link) { try { return new URL(link).hostname; } catch (e) { return ""; } }
 
 async function collect() {
   const today = dhakaToday();
-  const settled = await Promise.allSettled(SOURCES.map(s => liveFromSource(s, today)));
-  const live = settled.flatMap(r => r.status === "fulfilled" ? r.value : []);
+  const [pubSettled, privSettled] = await Promise.allSettled([
+    Promise.allSettled(SOURCES.map(s => liveFromSource(s, today))),
+    livePrivate(today),
+  ]);
+  const live = pubSettled.status === "fulfilled"
+    ? pubSettled.value.flatMap(r => r.status === "fulfilled" ? r.value : []) : [];
+  const priv = privSettled.status === "fulfilled" ? privSettled.value : [];
   const merged = [];
   const seen = new Set();
-  // Static (verified, richer) first, then live discoveries.
+  // Public: static (verified, richer) first, then live discoveries.
   for (const c of [...STATIC, ...live]) {
     if (!c.title || !validDeadline(c.deadline, today)) continue;
     const host = hostOf(c.link);
@@ -141,7 +208,18 @@ async function collect() {
     const key = host + "|" + c.deadline;
     if (seen.has(key)) continue;
     seen.add(key);
-    merged.push(c);
+    merged.push({ ...c, type: "public" });
+  }
+  // Private: skill.jobs links only, dedupe by title+org+deadline, capped.
+  let privCount = 0;
+  for (const c of priv) {
+    if (privCount >= PRIVATE_MAX) break;
+    if (!c.title || !c.org || !validDeadline(c.deadline, today)) continue;
+    if (hostOf(c.link) !== "skill.jobs") continue;
+    const key = "priv|" + c.title.toLowerCase() + "|" + c.org.toLowerCase() + "|" + c.deadline;
+    if (seen.has(key)) continue;
+    seen.add(key); privCount++;
+    merged.push({ ...c, type: "private" });
   }
   merged.sort((a, b) => a.deadline.localeCompare(b.deadline));
   return merged;
@@ -156,4 +234,4 @@ module.exports = async (req, res) => {
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.status(200).send(JSON.stringify(items));
 };
-module.exports._test = { parseDeadlines, parseOngoingLinks, parseDated, validDeadline, collect, STATIC, SOURCES };
+module.exports._test = { parseDeadlines, parseOngoingLinks, parseDated, validDeadline, collect, STATIC, SOURCES, parseSkillJobLinks, parseJobPosting, livePrivate };
