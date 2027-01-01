@@ -1,1 +1,1 @@
-{"versionCode": 13, "versionName": "1.8.1", "url": "https://bcs-target-server.vercel.app/BCS-Target.apk", "notesBangla": "আপডেট ইনস্টলের সমস্যা ঠিক করা হয়েছে — এখন প্রতিটি ভার্সন আলাদা ফাইলে ডাউনলোড হবে এবং ডাউনলোড সম্পূর্ণ যাচাই করেই ইনস্টল স্ক্রিন খুলবে। আগের সব অগ্রগতি ঠিক থাকবে।"}
+{"versionCode": 14, "versionName": "1.8.2", "url": "https://bcs-target-server.vercel.app/BCS-Target.apk", "notesBangla": "স্ক্রলিং এখন অনেক মসৃণ, আর এক পেজ থেকে অন্য পেজে যাওয়ার সময় সুন্দর ট্রানজিশন অ্যানিমেশন আসবে। আগের সব অগ্রগতি ঠিক থাকবে।"}
