@@ -37,7 +37,7 @@ async function sql(query, params) {
     headers: { "Content-Type": "application/json", "Neon-Connection-String": url },
     body: JSON.stringify({ query, params: params || [] }),
   });
-  if (!r.ok) throw new Error("db http " + r.status);
+  if (!r.ok) { const t = await r.text().catch(() => ""); throw new Error("db http " + r.status + " " + t.slice(0, 300)); }
   const j = await r.json();
   return j.rows || [];
 }
