@@ -31,7 +31,7 @@ let tableReady = null;
 async function sql(query, params) {
   const url = process.env.DATABASE_URL;
   if (!url) { const e = new Error("no-db"); e.code = "NO_DB"; throw e; }
-  const host = new URL(url).host.replace("-pooler.", ".");
+  const host = "api." + new URL(url).host.replace("-pooler.", ".").split(".").slice(1).join(".");
   const r = await fetch(`https://${host}/sql`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "Neon-Connection-String": url },
